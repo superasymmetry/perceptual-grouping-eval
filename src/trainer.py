@@ -7,6 +7,7 @@ import torch.optim as optim
 from torch.optim.lr_scheduler import StepLR
 import torch.nn as nn
 import torch
+from omegaconf import OmegaConf
 from utils.score import compute_batch_pairwise_similarity
 import os
 class Trainer:
@@ -19,7 +20,10 @@ class Trainer:
         train_dataset2 = ADE20KSegmentationActivations(cfg, mode='train2', layer=cfg.trainer.layer)
         train_dataset3 = ADE20KSegmentationActivations(cfg, mode='train3', layer=cfg.trainer.layer)
         train_dataset = train_dataset0 + train_dataset1 + train_dataset2 + train_dataset3
-        
+
+        # Override probe in_dim to match actual activation dim (may differ from config default)
+        OmegaConf.update(cfg, "probe.in_dim", train_dataset0.embed_dim, merge=True)
+
         val_dataset = ADE20KSegmentationActivations(cfg, mode='val', layer=cfg.trainer.layer)
         test_dataset = ADE20KSegmentationActivations(cfg, mode='test', layer=cfg.trainer.layer)
         
@@ -33,26 +37,26 @@ class Trainer:
         self.device = self.cfg.device
         self.model = get_model(self.cfg).to(self.device)
         print(self.model)
-        
+        self.start_epoch = 0
+        self.best_val = 0
+        self.best_test = 0
+
         if os.path.exists(f'{self.output_dir}/checkpoint.pth'):
             print("Model trained, skipping training.")
             return 0
-        
+
 
         self.optimizer = optim.Adam(self.model.parameters(), lr=self.cfg.trainer.learning_rate, weight_decay=self.cfg.trainer.weight_decay)
         self.scheduler = StepLR(self.optimizer, step_size=self.cfg.trainer.scheduler.step_size, gamma=self.cfg.trainer.scheduler.gamma)
-        
+
         if self.cfg.trainer.train_mode == 'pairwise':
             self.criterion = nn.BCEWithLogitsLoss()
         elif self.cfg.trainer.train_mode == 'pointwise_class':
             self.criterion = nn.CrossEntropyLoss()
 
-        self.start_epoch = 0
-        self.best_val = 0
-        self.best_test = 0
-
     def train(self):
-        self.init()
+        if self.init() == 0:
+            return
         for epoch in range(self.start_epoch, self.cfg.trainer.max_epoch):
             stat_dict = {}
             stat_dict['train_loss'] = 0.0

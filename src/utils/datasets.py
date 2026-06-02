@@ -6,7 +6,7 @@ import pickle as pkl
 import sys
 from torch.utils.data import Dataset
 import cv2
-sys.path.append('/workspaces/003/')
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from libs.ADE20K.utils import utils_ade20k
 import h5py
 import matplotlib.pyplot as plt
@@ -22,6 +22,8 @@ class ADE20KSegmentation(Dataset):
     def __init__(self, root, image_set="val", index=0):
         self.root = root
         self.image_set = image_set
+        self.root = "/oscar/scratch/szeng26/viz_cog_arena/vit-object-binding"
+        root = "/oscar/scratch/szeng26/viz_cog_arena/vit-object-binding"
         self.dataset_path = os.path.join(root, "ADE20K_2021_17_01")
         self.index_file = 'index_ade20k.pkl'
         
@@ -92,13 +94,16 @@ class ADE20KSegmentationActivations(Dataset):
         self.cfg = cfg
         
         n_patches = cfg.dataset.num_saved_patches
-        D = cfg.model.embed_dim
+        labels_path = self.cfg.data_extractor.activation_dir + mode + '/' + f"labels_{mode}.h5"
 
         mm_flat = np.memmap(self.cfg.data_extractor.activation_dir + mode + '/' +
             f"acts_layer_{layer}_{mode}.dat", mode='r', dtype=np.float32)
-        N = mm_flat.size // (n_patches * D)
-        
+        with h5py.File(labels_path, 'r') as f:
+            N = len(f['labels']['img_ids'])
+        D = mm_flat.size // (N * n_patches)
+
         self.memmap = mm_flat.reshape(N, n_patches, D)
+        self.embed_dim = D
 
         self.layer = layer
         self.size = N

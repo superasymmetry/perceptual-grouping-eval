@@ -5,6 +5,7 @@ from torch.utils.data import Subset, DataLoader
 from transformers import AutoModel, CLIPModel, ViTMAEForPreTraining
 from tqdm import tqdm
 import torch
+import torch.nn as nn
 import numpy as np
 import matplotlib.pyplot as plt
 import h5py
@@ -14,6 +15,20 @@ import time
 import torchvision
 from torchvision.transforms import functional as TF
 import math
+
+
+class TimmModelWrapper(nn.Module):
+    """Wraps a raw timm model to expose the same interface as AutoModel('timm/...')."""
+    def __init__(self, timm_model):
+        super().__init__()
+        self.timm_model = timm_model
+
+    @property
+    def device(self):
+        return next(self.parameters()).device
+
+    def forward(self, pixel_values=None, **kwargs):
+        return self.timm_model(pixel_values)
 
 activations = {}
 class DataExtractor:
@@ -73,6 +88,10 @@ class DataExtractor:
             self.model = CLIPModel.from_pretrained(cfg.model.name, cache_dir=cfg.data_extractor.cache_dir).to(device)
         elif self.cfg.model.name == 'facebook/vit-mae-large':
             self.model = ViTMAEForPreTraining.from_pretrained('facebook/vit-mae-large', cache_dir=cfg.data_extractor.cache_dir).to(device)
+        elif self.cfg.model.name.startswith('timm/'):
+            import timm as timm_lib
+            timm_model = timm_lib.create_model(cfg.model.name[len('timm/'):], pretrained=True)
+            self.model = TimmModelWrapper(timm_model).to(device)
         else:
             self.model = AutoModel.from_pretrained(cfg.model.name, cache_dir=cfg.data_extractor.cache_dir).to(device)
         self.model.eval()
@@ -82,51 +101,91 @@ class DataExtractor:
         elif self.cfg.model.name == 'facebook/vit-mae-large':
             self.register_mae_hooks()
             self.n_layers = self.model.vit.encoder.layer.__len__()
+        elif self.cfg.model.name.startswith('timm/'):
+            self.register_timm_hooks()
+            timm_model = self.model.timm_model
+            if hasattr(timm_model, 'blocks'):
+                self.n_layers = len(timm_model.blocks)
+            elif hasattr(timm_model, 'stages'):
+                last_stage = list(timm_model.stages.children())[-1]
+                self.n_layers = len(last_stage.blocks)
+            else:
+                raise ValueError(f"Unknown timm model structure: cannot determine n_layers for {type(timm_model)}")
         else:
             self.register_hooks()
 
             self.n_layers = self.model.encoder.layer.__len__() # 24
+
+        # Determine actual embed dim from the model to handle models with different dims
+        if self.cfg.model.name.startswith('timm/') and hasattr(self.model, 'timm_model'):
+            timm_model = self.model.timm_model
+            if hasattr(timm_model, 'embed_dim'):
+                self.embed_dim = timm_model.embed_dim
+            elif hasattr(timm_model, 'num_features'):
+                self.embed_dim = timm_model.num_features
+            else:
+                self.embed_dim = self.cfg.model.embed_dim
+        elif hasattr(self.model, 'config') and hasattr(self.model.config, 'hidden_size'):
+            self.embed_dim = self.model.config.hidden_size
+        else:
+            self.embed_dim = self.cfg.model.embed_dim
         
         
         
 
     def extract(self, mode='train0'):
-        
+
         self.path = self.cfg.data_extractor.activation_dir + mode + '/' + f"labels_{mode}.h5"
-        if os.path.exists(self.path):
-            return 0  # skip if already exists
-        device = self.model.device
-        if mode == 'train0':
-            dataloader = self.train_dataloader0
-        elif mode == 'train1':
-            dataloader = self.train_dataloader1
-        elif mode == 'train2':
-            dataloader = self.train_dataloader2
-        elif mode == 'train3':
-            dataloader = self.train_dataloader3
-        elif mode == 'val':
-            dataloader = self.val_dataloader
-        elif mode == 'test':
-            dataloader = self.test_dataloader
+        dataloader_map = {
+            'train0': self.train_dataloader0, 'train1': self.train_dataloader1,
+            'train2': self.train_dataloader2, 'train3': self.train_dataloader3,
+            'val': self.val_dataloader, 'test': self.test_dataloader,
+        }
+        dataloader = dataloader_map[mode]
         N = len(dataloader.dataset)
         n_patches = self.cfg.dataset.num_saved_patches
-        D = self.cfg.model.embed_dim # 1024
-
+        D = self.embed_dim
         save_dir = os.path.join(self.cfg.data_extractor.activation_dir, mode)
         os.makedirs(save_dir, exist_ok=True)
-        
+
+        # Determine how many samples are already saved and whether to resume or restart
+        resume_from = 0
+        if os.path.exists(self.path):
+            with h5py.File(self.path, 'r') as f:
+                grp = f.get('labels', {})
+                n_saved = len(grp['img_ids']) if 'img_ids' in grp else 0
+            if n_saved == N:
+                return 0  # complete, skip
+            if n_saved > 0:
+                print(f"Labels file has {n_saved}/{N} samples. Resuming from batch {n_saved}.")
+                resume_from = n_saved
+            else:
+                os.remove(self.path)
+
+        dat_path_0 = os.path.join(save_dir, f"acts_layer_0_{mode}.dat")
+        expected_dat_size = N * n_patches * D * 4  # float32
+        dat_complete = os.path.exists(dat_path_0) and os.path.getsize(dat_path_0) == expected_dat_size
+        # If resuming labels but activations don't exist yet, must restart both
+        if resume_from > 0 and not dat_complete:
+            print("Activation files missing or incomplete; restarting from scratch.")
+            os.remove(self.path)
+            resume_from = 0
+        dat_open_mode = 'r+' if dat_complete else 'w+'
+
         self.memmaps = {
             str(layer): np.memmap(
                 os.path.join(save_dir, f"acts_layer_{layer}_{mode}.dat"),
-                mode='w+',
+                mode=dat_open_mode,
                 dtype=np.float32,
                 shape=(N, n_patches, D)
             )
             for layer in range(self.n_layers)
         }
 
-
-        for batch_idx, (img_ids, imgs, seg_masks, instance_masks) in enumerate(tqdm(dataloader)):
+        device = self.model.device
+        for batch_idx, (img_ids, imgs, seg_masks, instance_masks) in enumerate(tqdm(dataloader, initial=resume_from, total=N)):
+            if batch_idx < resume_from:
+                continue
             
             
             for img, seg_mask, instance_mask in zip(imgs, seg_masks, instance_masks):
@@ -171,6 +230,8 @@ class DataExtractor:
             
             if self.cfg.model.name == 'facebook/vit-mae-large':
                 skip_cls = 0
+            elif self.cfg.model.name.startswith('timm/'):
+                skip_cls = getattr(self.model.timm_model, 'num_prefix_tokens', 0)  # 0 for SigLIP/ConvNeXt, 1 for DINOv2, 5 for DINOv2-reg4
             else:
                 skip_cls = 1
                 
@@ -217,7 +278,12 @@ class DataExtractor:
         with h5py.File(self.path, 'a') as f:
             # Create or open group
             grp = f.require_group('labels')
-            assert 'img_ids' not in grp or len(grp['img_ids']) == activations_start, "Mismatch in number of samples between activations and labels"
+            if 'img_ids' in grp and len(grp['img_ids']) != activations_start:
+                raise RuntimeError(
+                    f"Labels/activations out of sync at batch {batch_idx}: "
+                    f"h5 has {len(grp['img_ids'])} img_ids but expected {activations_start}. "
+                    f"Delete the labels file and rerun to recover."
+                )
 
             # Helper to create or resize+append a dataset
             def _append(name, data, dtype, chunks):
@@ -234,7 +300,7 @@ class DataExtractor:
                 ds[old_len:old_len + B] = data
 
             _append('patch_idxs',     idxs,           dtype=np.int16, chunks=(B, num_patches))
-            _append('img_ids',        img_ids,        dtype=np.long, chunks=(B))
+            _append('img_ids',        img_ids,        dtype=np.int64, chunks=(B))
             _append('seg_masks',      seg_masks,      dtype=np.int16,      chunks=(B, num_patches))
             _append('instance_masks', instance_masks, dtype=np.int16, chunks=(B, num_patches))
 
@@ -253,6 +319,20 @@ class DataExtractor:
         for num_layer, child in self.model.vit.encoder.layer.named_children():
             child.register_forward_hook(get_activations(num_layer))
 
+    def register_timm_hooks(self):
+        timm_model = self.model.timm_model
+        if hasattr(timm_model, 'blocks'):
+            for num_layer, child in timm_model.blocks.named_children():
+                child.register_forward_hook(get_activations(num_layer))
+        elif hasattr(timm_model, 'stages'):
+            # ConvNeXt-style: hook the final stage's blocks only.
+            # The final stage spatial size matches the patch grid and has uniform channel dim.
+            last_stage = list(timm_model.stages.children())[-1]
+            for num_layer, child in last_stage.blocks.named_children():
+                child.register_forward_hook(get_convnext_activations(num_layer))
+        else:
+            raise ValueError(f"Unknown timm model structure: {type(timm_model)}")
+
 
 def get_activations(name):
     def hook(model, input, output):
@@ -260,6 +340,14 @@ def get_activations(name):
             activations[name]=(output[0].detach()) #[B, 1370, 1024]
         else:
             activations[name]=(output.detach()) #[B, 1370, 1024]
+    return hook
+
+
+def get_convnext_activations(name):
+    def hook(model, input, output):
+        # ConvNeXt blocks output [B, C, H, W]; reshape to [B, H*W, C] to match ViT convention
+        B, C, H, W = output.shape
+        activations[name] = output.permute(0, 2, 3, 1).reshape(B, H * W, C).detach()
     return hook
 
 

@@ -26,16 +26,16 @@ trainer:
 
 dataset:
   name: 'ade20k'
-  data_dir: "/workspaces/003/data/datasets/ade20k/1/"
+  data_dir: "/oscar/data/tserre/data/"
   index: 10
   train_ratio: 0.8
   num_saved_patches: 512
   num_samples: 64 #sample #patches per epoch
 
 data_extractor:
-  cache_dir: '/workspaces/003/data/huggingface_cache/'
+  cache_dir: '/oscar/scratch/szeng26/huggingface_cache/'
   batch_size: 1 # need to set to 1 for saving activations correctly
-  activation_dir: '/workspaces/003/data/activations/${model.name}/'
+  activation_dir: '/oscar/scratch/szeng26/viz_cog_arena/vit-object-binding/data/activations/${model.name}/'
   image_processor:
     mean: [0.485, 0.456, 0.406]
     std: [0.229, 0.224, 0.225]
@@ -56,7 +56,7 @@ probe:
       num_queries: 100
       no_object_weight: 0.1
 
-result_dir: "/workspaces/003/src/results/"
+result_dir: "/oscar/scratch/szeng26/viz_cog_arena/vit-object-binding/results/"
 #output_dir: ${hydra:runtime.cwd}/../../data/outputs/${now:%Y-%m-%d}/${now:%H-%M-%S}/
 output_dir: ${hydra:runtime.cwd}/../../data/outputs/layer_${trainer.layer}_probe_${probe.mode}
 

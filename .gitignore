@@ -1,2 +1,4 @@
 src/libs/*.*
 logs/*.*
+ADE20K_2021_17_01/*
+/data/activations/*
