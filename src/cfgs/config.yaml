@@ -58,7 +58,7 @@ probe:
 
 result_dir: "/oscar/scratch/szeng26/viz_cog_arena/vit-object-binding/results/"
 #output_dir: ${hydra:runtime.cwd}/../../data/outputs/${now:%Y-%m-%d}/${now:%H-%M-%S}/
-output_dir: ${hydra:runtime.cwd}/../../data/outputs/layer_${trainer.layer}_probe_${probe.mode}
+output_dir: ${hydra:runtime.cwd}/../../data/outputs/${model.name}/layer_${trainer.layer}_probe_${probe.mode}
 
 hydra:
   run:

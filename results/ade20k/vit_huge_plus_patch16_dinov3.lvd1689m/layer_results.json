@@ -1,0 +1,10 @@
+{
+  "model": "vit_huge_plus_patch16_dinov3.lvd1689m",
+  "task": "ade20k",
+  "layers": {
+    "block_30": {
+      "val_acc": 88.51,
+      "test_acc": 90.23
+    }
+  }
+}

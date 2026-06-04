@@ -1,0 +1,10 @@
+{
+  "model": "convnext_large.dinov3_lvd1689m",
+  "task": "ade20k",
+  "layers": {
+    "block_02": {
+      "val_acc": 84.88,
+      "test_acc": 88.27
+    }
+  }
+}

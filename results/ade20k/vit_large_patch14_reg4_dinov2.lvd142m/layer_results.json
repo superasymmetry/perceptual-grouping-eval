@@ -1,0 +1,10 @@
+{
+  "model": "vit_large_patch14_reg4_dinov2.lvd142m",
+  "task": "ade20k",
+  "layers": {
+    "block_18": {
+      "val_acc": 88.38,
+      "test_acc": 90.5
+    }
+  }
+}

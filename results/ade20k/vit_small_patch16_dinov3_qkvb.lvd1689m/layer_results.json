@@ -1,0 +1,10 @@
+{
+  "model": "vit_small_patch16_dinov3_qkvb.lvd1689m",
+  "task": "ade20k",
+  "layers": {
+    "block_09": {
+      "val_acc": 88.21,
+      "test_acc": 89.77
+    }
+  }
+}

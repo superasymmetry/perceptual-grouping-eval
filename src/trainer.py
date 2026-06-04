@@ -10,6 +10,7 @@ import torch
 from omegaconf import OmegaConf
 from utils.score import compute_batch_pairwise_similarity
 import os
+import json
 class Trainer:
 
     def __init__(self, cfg, output_dir):
@@ -43,8 +44,7 @@ class Trainer:
 
         if os.path.exists(f'{self.output_dir}/checkpoint.pth'):
             print("Model trained, skipping training.")
-            return 0
-
+            return 'skip'
 
         self.optimizer = optim.Adam(self.model.parameters(), lr=self.cfg.trainer.learning_rate, weight_decay=self.cfg.trainer.weight_decay)
         self.scheduler = StepLR(self.optimizer, step_size=self.cfg.trainer.scheduler.step_size, gamma=self.cfg.trainer.scheduler.gamma)
@@ -55,7 +55,15 @@ class Trainer:
             self.criterion = nn.CrossEntropyLoss()
 
     def train(self):
-        if self.init() == 0:
+        status = self.init()
+        if status == 'skip':
+            self.load_model(f'{self.output_dir}/checkpoint.pth')
+            val_dict = self.eval('val')
+            test_dict = self.eval('test')
+            self.best_val = val_dict['val_acc']
+            self.best_test = test_dict['test_acc']
+            print(f'Loaded checkpoint — val acc: {self.best_val:.4f}, test acc: {self.best_test:.4f}')
+            self.save_results()
             return
         for epoch in range(self.start_epoch, self.cfg.trainer.max_epoch):
             stat_dict = {}
@@ -85,7 +93,28 @@ class Trainer:
                 self.best_test = test_dict['test_acc']
                 print(f'New best val acc: {self.best_val:.4f}, corresponding test acc: {self.best_test:.4f}')
                 self.save_model(f'{self.output_dir}/checkpoint.pth')
-            
+
+        self.save_results()
+
+    def save_results(self):
+        model_short = self.cfg.model.name.split('/')[-1]
+        layer_key = f'block_{self.cfg.trainer.layer:02d}'
+        result_path = os.path.join(self.cfg.result_dir, self.cfg.dataset.name, model_short, 'layer_results.json')
+        os.makedirs(os.path.dirname(result_path), exist_ok=True)
+
+        if os.path.exists(result_path):
+            with open(result_path) as f:
+                data = json.load(f)
+        else:
+            data = {'model': model_short, 'task': self.cfg.dataset.name, 'layers': {}}
+
+        data['layers'][layer_key] = {
+            'val_acc': round(float(self.best_val) * 100, 2),
+            'test_acc': round(float(self.best_test) * 100, 2),
+        }
+        with open(result_path, 'w') as f:
+            json.dump(data, f, indent=2)
+        print(f'Results saved to {result_path}')
 
     def eval(self, split='val'):
         stat_dict = {}
